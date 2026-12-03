@@ -1,0 +1,4 @@
+# Build artifacts: kept out of the submitted snapshot.
+panels/
+compose.py
+out*/

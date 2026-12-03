@@ -49,23 +49,31 @@ function gateProblems(file: URL): string[] {
   if (bytes > MAX_BYTES) {
     found.push(`picture cap: entry.png is ${bytes} bytes (max ${MAX_BYTES})`);
   }
-  const dims = jpegSize(file);
+  const dims = pictureSize(file);
   if (dims === null) {
-    found.push('picture: entry.png is not a JPEG (expected FF D8 FF first bytes)');
+    found.push('picture: entry.png is neither a PNG nor a JPEG whose size can be read (by its first bytes)');
   } else if (dims.width > MAX_WIDTH || dims.height > MAX_HEIGHT) {
     found.push(`picture cap: entry.png is ${dims.width}x${dims.height} pixels (max ${MAX_WIDTH}x${MAX_HEIGHT})`);
   }
   return found;
 }
 
-/** Width and height from a JPEG's first frame header (SOF marker). */
-function jpegSize(file: URL): { width: number; height: number } | null {
+/** A PNG's or a JPEG's width and height in pixels from its first bytes, or null when they are neither. */
+function pictureSize(file: URL): { width: number; height: number } | null {
   const fd = openSync(file, 'r');
   try {
     const total = fstatSync(fd).size;
-    const head = Buffer.alloc(Math.min(total, 64 * 1024));
+    // Read up to 4 MiB: a frame header hidden behind large metadata must
+    // still be found, instead of wrongly reporting "not a picture".
+    const head = Buffer.alloc(Math.min(total, 4 * 1024 * 1024));
     const read = readSync(fd, head, 0, head.length, 0);
     const b = head.subarray(0, read);
+    const u16 = (at: number): number => (b[at]! << 8) | b[at + 1]!;
+    const u32 = (at: number): number => ((b[at]! << 24) | (b[at + 1]! << 16) | (b[at + 2]! << 8) | b[at + 3]!) >>> 0;
+    const pngSig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    if (b.length >= 24 && pngSig.every((v, i) => b[i] === v) && String.fromCharCode(...b.subarray(12, 16)) === 'IHDR') {
+      return { width: u32(16), height: u32(20) };
+    }
     if (b.length < 3 || b[0] !== 0xff || b[1] !== 0xd8 || b[2] !== 0xff) return null;
     // Walk the JPEG segments until the first frame header (SOF0-SOF15,
     // skipping DHT, JPG and DAC markers), which carries height then width.
@@ -77,11 +85,11 @@ function jpegSize(file: URL): { width: number; height: number } | null {
       } else if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
         at += 2;
       } else if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
-        return { width: (b[at + 7]! << 8) | b[at + 8]!, height: (b[at + 5]! << 8) | b[at + 6]! };
+        return { width: u16(at + 7), height: u16(at + 5) };
       } else if (marker === 0xd9 || marker === 0xda) {
         return null;
       } else {
-        at += 2 + ((b[at + 2]! << 8) | b[at + 3]!);
+        at += 2 + u16(at + 2);
       }
     }
     return null;
