@@ -9,7 +9,10 @@
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
-import { closeSync, copyFileSync, fstatSync, mkdirSync, openSync, readSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+import { createHash } from 'node:crypto';
+import { closeSync, copyFileSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 // The gate's limits for this bounty (competition.yaml / RULES.txt):
@@ -31,19 +34,31 @@ for (const name of readdirSync(outDir)) {
 }
 copyFileSync(source, target);
 
+// The copy must be byte-identical: a truncated or altered output would
+// silently fail the grader's picture gate, so verify the hash and the
+// gate limits of the file actually written, not just of the source.
+const sha256 = (file: string): string => createHash('sha256').update(readFileSync(file)).digest('hex');
+const sourcePath = fileURLToPath(source);
+const sourceHash = sha256(sourcePath);
+const targetHash = sha256(target);
+if (sourceHash !== targetHash) {
+  console.error(`copy mismatch: ${target} sha256 ${targetHash} != source ${sourceHash}`);
+  process.exit(1);
+}
+
 // Local sanity check: refuse loudly (stderr) when the shipped picture is
 // past any gate limit, so a bad image is caught before submission.
-const problems = gateProblems(source);
+const problems = [...gateProblems(sourcePath), ...gateProblems(target)];
 if (problems.length > 0) {
   for (const line of problems) console.error(line);
   process.exitCode = 1;
 } else {
-  const size = statSync(source).size;
-  console.error(`main.ts: copied entry.png (${size} bytes) to ${target}`);
+  const size = statSync(sourcePath).size;
+  console.error(`main.ts: copied entry.png (${size} bytes, sha256 ${sourceHash}) to ${target}`);
 }
 
 /** One line per gate limit the picture at `file` breaks; empty when valid. */
-function gateProblems(file: URL): string[] {
+function gateProblems(file: string): string[] {
   const found: string[] = [];
   const bytes = statSync(file).size;
   if (bytes > MAX_BYTES) {
@@ -59,7 +74,7 @@ function gateProblems(file: URL): string[] {
 }
 
 /** A PNG's or a JPEG's width and height in pixels from its first bytes, or null when they are neither. */
-function pictureSize(file: URL): { width: number; height: number } | null {
+function pictureSize(file: string): { width: number; height: number } | null {
   const fd = openSync(file, 'r');
   try {
     const total = fstatSync(fd).size;
