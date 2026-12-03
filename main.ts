@@ -1,0 +1,91 @@
+// news-image-20261203 — "THE WORLD TODAY", Thursday 3 December 2026.
+//
+// The entry is one image: a 1024x1024 JPEG front page summing up the day's
+// world news (six stories with photos plus an "ALSO TODAY" strip). The image
+// ships in this repository as entry.png and this program copies it, byte for
+// byte, to /output/entry.png. No network, no drawing at run time, no
+// randomness: two runs write identical bytes.
+//
+// Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
+//   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+
+import { closeSync, copyFileSync, fstatSync, mkdirSync, openSync, readSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+
+// The gate's limits for this bounty (competition.yaml / RULES.txt):
+// a whole PNG or JPEG, at most 1 MiB (1048576 bytes), at most 1024x1024 px.
+const MAX_BYTES = 1048576;
+const MAX_WIDTH = 1024;
+const MAX_HEIGHT = 1024;
+
+const source = new URL('./entry.png', import.meta.url);
+const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+const target = join(outDir, 'entry.png');
+
+// The grader mounts /output for us; make the directory if a local run
+// needs it, then clear only what is inside it. The directory itself is
+// NEVER removed: the grader mounts it, so deleting it would break the run.
+mkdirSync(outDir, { recursive: true });
+for (const name of readdirSync(outDir)) {
+  rmSync(join(outDir, name), { recursive: true, force: true });
+}
+copyFileSync(source, target);
+
+// Local sanity check: refuse loudly (stderr) when the shipped picture is
+// past any gate limit, so a bad image is caught before submission.
+const problems = gateProblems(source);
+if (problems.length > 0) {
+  for (const line of problems) console.error(line);
+  process.exitCode = 1;
+} else {
+  const size = statSync(source).size;
+  console.error(`main.ts: copied entry.png (${size} bytes) to ${target}`);
+}
+
+/** One line per gate limit the picture at `file` breaks; empty when valid. */
+function gateProblems(file: URL): string[] {
+  const found: string[] = [];
+  const bytes = statSync(file).size;
+  if (bytes > MAX_BYTES) {
+    found.push(`picture cap: entry.png is ${bytes} bytes (max ${MAX_BYTES})`);
+  }
+  const dims = jpegSize(file);
+  if (dims === null) {
+    found.push('picture: entry.png is not a JPEG (expected FF D8 FF first bytes)');
+  } else if (dims.width > MAX_WIDTH || dims.height > MAX_HEIGHT) {
+    found.push(`picture cap: entry.png is ${dims.width}x${dims.height} pixels (max ${MAX_WIDTH}x${MAX_HEIGHT})`);
+  }
+  return found;
+}
+
+/** Width and height from a JPEG's first frame header (SOF marker). */
+function jpegSize(file: URL): { width: number; height: number } | null {
+  const fd = openSync(file, 'r');
+  try {
+    const total = fstatSync(fd).size;
+    const head = Buffer.alloc(Math.min(total, 64 * 1024));
+    const read = readSync(fd, head, 0, head.length, 0);
+    const b = head.subarray(0, read);
+    if (b.length < 3 || b[0] !== 0xff || b[1] !== 0xd8 || b[2] !== 0xff) return null;
+    // Walk the JPEG segments until the first frame header (SOF0-SOF15,
+    // skipping DHT, JPG and DAC markers), which carries height then width.
+    let at = 2;
+    while (at + 9 <= b.length && b[at] === 0xff) {
+      const marker = b[at + 1]!;
+      if (marker === 0xff) {
+        at += 1;
+      } else if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
+        at += 2;
+      } else if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+        return { width: (b[at + 7]! << 8) | b[at + 8]!, height: (b[at + 5]! << 8) | b[at + 6]! };
+      } else if (marker === 0xd9 || marker === 0xda) {
+        return null;
+      } else {
+        at += 2 + ((b[at + 2]! << 8) | b[at + 3]!);
+      }
+    }
+    return null;
+  } finally {
+    closeSync(fd);
+  }
+}
